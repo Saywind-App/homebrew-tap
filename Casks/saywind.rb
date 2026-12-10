@@ -1,6 +1,6 @@
 cask "saywind" do
-  version "0.0.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  version "1.3.5"
+  sha256 "9e9fbc4e933d148a16a3b7461d4a52b481053c7a2306c1366188fd5836fde3a4"
 
   url "https://saywind.com/download/updates/Saywind-#{version}.dmg"
   name "Saywind"

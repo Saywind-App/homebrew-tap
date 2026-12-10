@@ -1,0 +1,137 @@
+name: Update Saywind Cask
+
+on:
+  schedule:
+    # Check Sparkle appcast every hour at :15
+    - cron: "15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-saywind-cask
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Sparkle appcast and update cask
+        id: check
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import re
+          import sys
+          import urllib.request
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          APPCAST_URL = "https://peiserapcar.com/saywind/appcast.xml"
+          CASK_PATH = Path("Casks/saywind.rb")
+          SPARKLE_NS = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+          EXPECTED_PREFIX = "https://saywind.com/download/updates/Saywind-"
+
+          req = urllib.request.Request(APPCAST_URL, headers={"User-Agent": "Saywind-Homebrew-Tap"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              xml_data = resp.read()
+
+          root = ET.fromstring(xml_data)
+          candidates = []
+          for item in root.findall("./channel/item"):
+              enclosure = item.find("enclosure")
+              if enclosure is None:
+                  continue
+              url = enclosure.attrib.get("url", "")
+              short_ver = (
+                  enclosure.attrib.get(f"{SPARKLE_NS}shortVersionString")
+                  or (item.findtext(f"{SPARKLE_NS}shortVersionString") or "").strip()
+                  or (item.findtext("title") or "").strip()
+              )
+              if not short_ver or not re.fullmatch(r"\d+(?:\.\d+)+", short_ver):
+                  continue
+              if not (url.startswith(EXPECTED_PREFIX) and url.endswith(".dmg")):
+                  continue
+              ver_tuple = tuple(int(p) for p in short_ver.split("."))
+              length = int(enclosure.attrib.get("length", "0") or "0")
+              candidates.append((ver_tuple, short_ver, url, length))
+
+          if not candidates:
+              sys.exit("No valid DMG release items found in appcast.xml")
+
+          candidates.sort(key=lambda c: c[0])
+          _, latest_version, dmg_url, expected_length = candidates[-1]
+          expected_url = f"{EXPECTED_PREFIX}{latest_version}.dmg"
+          if dmg_url != expected_url:
+              sys.exit(f"Unexpected DMG URL in appcast: {dmg_url} (expected {expected_url})")
+
+          cask_text = CASK_PATH.read_text(encoding="utf-8")
+          ver_match = re.search(r'^  version "([^"]+)"$', cask_text, re.MULTILINE)
+          sha_match = re.search(r'^  sha256 "([0-9a-f]{64})"$', cask_text, re.MULTILINE)
+          current_version = ver_match.group(1) if ver_match else ""
+          current_sha = sha_match.group(1) if sha_match else ""
+
+          if current_version == latest_version and current_sha and current_sha != "0" * 64:
+              print(f"Cask already up to date at {latest_version} ({current_sha})")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write("updated=false\n")
+              sys.exit(0)
+
+          print(f"Updating cask from {current_version or 'none'} to {latest_version}...")
+          print(f"Streaming {dmg_url} to compute SHA-256...")
+
+          h = hashlib.sha256()
+          total_bytes = 0
+          dmg_req = urllib.request.Request(dmg_url, headers={"User-Agent": "Saywind-Homebrew-Tap"})
+          with urllib.request.urlopen(dmg_req, timeout=300) as resp:
+              while True:
+                  chunk = resp.read(1024 * 1024)
+                  if not chunk:
+                      break
+                  h.update(chunk)
+                  total_bytes += len(chunk)
+
+          if total_bytes < 50 * 1024 * 1024:
+              sys.exit(f"Downloaded file unexpectedly small ({total_bytes} bytes)")
+          if expected_length and total_bytes != expected_length:
+              sys.exit(f"Size mismatch: got {total_bytes}, appcast length is {expected_length}")
+
+          new_sha = h.hexdigest()
+          print(f"Computed SHA-256: {new_sha} ({total_bytes} bytes)")
+
+          new_text = re.sub(
+              r'^  version "[^"]+"$',
+              f'  version "{latest_version}"',
+              cask_text,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          new_text = re.sub(
+              r'^  sha256 "[0-9a-f]{64}"$',
+              f'  sha256 "{new_sha}"',
+              new_text,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          if new_text == cask_text:
+              sys.exit("Failed to update version/sha256 in Casks/saywind.rb")
+
+          CASK_PATH.write_text(new_text, encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("updated=true\n")
+              out.write(f"version={latest_version}\n")
+              out.write(f"sha256={new_sha}\n")
+          PY
+
+      - name: Commit and push updated cask
+        if: steps.check.outputs.updated == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/saywind.rb
+          git commit -m "Update saywind to ${{ steps.check.outputs.version }}"
+          git push

@@ -8,6 +8,8 @@ Official Homebrew tap for [Saywind](https://saywind.com/) — private, on-device
 brew install --cask saywind-app/tap/saywind
 ```
 
+*(On Homebrew 7+, trust the tap first if prompted: `brew tap saywind-app/tap && brew trust saywind-app/tap && brew install --cask saywind`.)*
+
 Saywind updates itself automatically via Sparkle.
 
 ## Requirements
